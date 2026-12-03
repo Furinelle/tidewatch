@@ -1,0 +1,8 @@
+# go build 生成的可执行文件
+/server
+/agent
+/bin/
+
+# 本地配置，里面可能有 token
+.env
+.vscode/
