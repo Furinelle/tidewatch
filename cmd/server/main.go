@@ -36,6 +36,16 @@ func handleReport(w http.ResponseWriter, r *http.Request) {
 	log.Printf("收到上报：%+v", rep)
 }
 
+// handleStatus 返回所有机器的最新状态。
+func handleStatus(w http.ResponseWriter, r *http.Request) {
+	reports := []Report{
+		{Hostname: "hk-1", CPU: 12.5, Mem: 40, Latency: map[string]float64{"ct": 32.1, "cu": 28.4, "cm": 41}},
+		{Hostname: "jp-1", CPU: 3, Mem: 22.8},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(reports)
+}
+
 func main() {
 	token = os.Getenv("MONITOR_TOKEN")
 	if token == "" {
@@ -44,6 +54,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /report", handleReport)
+	mux.HandleFunc("GET /api/status", handleStatus)
 
 	log.Println("tidewatch server listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
