@@ -5,19 +5,9 @@ import (
 	"log"
 	"net/http"
 	"os"
-)
 
-// Report 是 agent 每次上报的数据，agent 和 server 共用这个结构。
-type Report struct {
-	Hostname  string             `json:"hostname"`
-	CPU       float64            `json:"cpu"`
-	Mem       float64            `json:"mem"`
-	Disk      float64            `json:"disk"`
-	Load1     float64            `json:"load1"`
-	Uptime    uint64             `json:"uptime"`
-	Timestamp int64              `json:"timestamp"`
-	Latency   map[string]float64 `json:"latency"`
-}
+	"github.com/Furinelle/tidewatch/internal/model"
+)
 
 // token 是 agent 上报时要带的口令，main 里从环境变量读进来，handler 里用来核对。
 var token string
@@ -28,7 +18,7 @@ func handleReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	var rep Report
+	var rep model.Report
 	if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -38,7 +28,7 @@ func handleReport(w http.ResponseWriter, r *http.Request) {
 
 // handleStatus 返回所有机器的最新状态。
 func handleStatus(w http.ResponseWriter, r *http.Request) {
-	reports := []Report{
+	reports := []model.Report{
 		{Hostname: "hk-1", CPU: 12.5, Mem: 40, Latency: map[string]float64{"ct": 32.1, "cu": 28.4, "cm": 41}},
 		{Hostname: "jp-1", CPU: 3, Mem: 22.8},
 	}
