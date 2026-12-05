@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
+	"net/http"
+	"os"
 	"time"
 
 	"github.com/Furinelle/tidewatch/internal/model"
@@ -40,10 +45,58 @@ func collect(name string) (model.Report, error) {
 	return rep, nil
 }
 
-func main() {
-	rep, err := collect("test")
+// send 把 rep 编码成 JSON，带上 token POST 到 url。server 没回 200 也算失败。
+func send(client *http.Client, url, token string, rep model.Report) error {
+	body, err := json.Marshal(rep)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	fmt.Printf("%+v\n", rep)
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("server 返回 %s", resp.Status)
+	}
+	return nil
+}
+func main() {
+	name := flag.String("name", "", "上报用的主机名")
+	server := flag.String("server", "http://localhost:8080", "server地址")
+	flag.Parse()
+	token := os.Getenv("MONITOR_TOKEN")
+	if token == "" {
+		log.Fatal("没有设置 MONITOR_TOKEN")
+	}
+	if *name == "" {
+		n, err := os.Hostname()
+		if err != nil {
+			log.Fatal(err)
+		}
+		*name = n
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		rep, err := collect(*name)
+		if err != nil {
+			log.Println("采集失败：", err)
+		} else {
+			err = send(client, *server+"/report", token, rep)
+			if err != nil {
+				log.Println("上报失败：", err)
+			} else {
+				log.Printf("已上报：CPU %.1f%%，内存 %.1f%%", rep.CPU, rep.Mem)
+			}
+		}
+		<-ticker.C
+	}
 }
