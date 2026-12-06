@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/Furinelle/tidewatch/internal/model"
@@ -43,6 +45,37 @@ func collect(name string) (model.Report, error) {
 	}
 	rep = model.Report{Hostname: name, CPU: percents[0], Mem: vm.UsedPercent, Disk: du.UsedPercent, Load1: load1.Load1, Uptime: uptime, Timestamp: time.Now().Unix()}
 	return rep, nil
+}
+
+var targets = map[string]string{
+	"ct": "gd-ct-v4.ip.zstaticcdn.com:80",
+	"cu": "gd-cu-v4.ip.zstaticcdn.com:80",
+	"cm": "gd-cm-v4.ip.zstaticcdn.com:80",
+}
+
+// measureLatency 同时测三网的 TCP 连接耗时，返回 键 → 毫秒；测不通的不放键。
+func measureLatency() map[string]float64 {
+	lat := make(map[string]float64)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for key, addr := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start := time.Now()
+			conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+			if err != nil {
+				return
+			}
+			conn.Close()
+			ms := float64(time.Since(start).Microseconds()) / 1000
+			mu.Lock()
+			lat[key] = ms
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return lat
 }
 
 // send 把 rep 编码成 JSON，带上 token POST 到 url。server 没回 200 也算失败。
@@ -90,6 +123,7 @@ func main() {
 		if err != nil {
 			log.Println("采集失败：", err)
 		} else {
+			rep.Latency = measureLatency()
 			err = send(client, *server+"/report", token, rep)
 			if err != nil {
 				log.Println("上报失败：", err)
