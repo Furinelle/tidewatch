@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/Furinelle/tidewatch/internal/model"
 )
@@ -15,6 +16,9 @@ var token string
 
 // latest 保存每台机器最近一次的上报，键是主机名。
 var latest = make(map[string]model.Report)
+
+// seen 记录 server 收到每台机器上报的时间，用来判定离线。
+var seen = make(map[string]time.Time)
 
 // mu 保护 latest，读和写都要先拿锁。
 var mu sync.Mutex
@@ -32,6 +36,7 @@ func handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	mu.Lock()
 	latest[rep.Hostname] = rep
+	seen[rep.Hostname] = time.Now()
 	mu.Unlock()
 }
 
@@ -52,6 +57,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /report", handleReport)
 	mux.HandleFunc("GET /api/status", handleStatus)
+	mux.HandleFunc("GET /{$}", handlePage)
 
 	log.Println("tidewatch server listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
