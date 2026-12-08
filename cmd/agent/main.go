@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Furinelle/tidewatch/internal/model"
@@ -115,6 +118,8 @@ func main() {
 		}
 		*name = n
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	client := &http.Client{Timeout: 5 * time.Second}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -131,6 +136,11 @@ func main() {
 				log.Printf("已上报：CPU %.1f%%，内存 %.1f%%", rep.CPU, rep.Mem)
 			}
 		}
-		<-ticker.C
+		select {
+		case <-ctx.Done():
+			log.Println("收到退出信号，退出")
+			return
+		case <-ticker.C:
+		}
 	}
 }
