@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -58,7 +59,18 @@ func main() {
 	mux.HandleFunc("POST /report", handleReport)
 	mux.HandleFunc("GET /api/status", handleStatus)
 	mux.HandleFunc("GET /{$}", handlePage)
-
+	notify := func(msg string) { log.Println("告警：", msg) }
+	bot, chat := os.Getenv("TG_BOT_TOKEN"), os.Getenv("TG_CHAT_ID")
+	if bot != "" && chat != "" {
+		client := &http.Client{Timeout: 10 * time.Second}
+		notify = func(msg string) {
+			err := sendTelegram(client, bot, chat, msg)
+			if err != nil {
+				log.Println(err)
+			}
+		}
+	}
+	go alertLoop(context.Background(), 10*time.Second, notify)
 	log.Println("tidewatch server listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
