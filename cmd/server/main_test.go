@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,5 +81,21 @@ func TestCheckAlerts(t *testing.T) {
 		if len(msgs) != s.want {
 			t.Errorf("第 %d 步（%v 前上报）：返回 %d 条 %v，想要 %d 条", i+1, s.ago, len(msgs), msgs, s.want)
 		}
+	}
+}
+
+func TestAlertLoopStops(t *testing.T) {
+	setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		alertLoop(ctx, time.Millisecond, func(string) {})
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancel 以后 alertLoop 1 秒内没有退出")
 	}
 }
