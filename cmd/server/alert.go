@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // down 记录已经发过离线告警的机器，和 latest、seen 一样由 mu 保护。
 var down = make(map[string]bool)
@@ -21,4 +24,20 @@ func checkAlerts(now time.Time) []string {
 		}
 	}
 	return msgs
+}
+
+// alertLoop 每隔 every 检查一次，有告警就交给 notify；ctx 结束时返回。
+func alertLoop(ctx context.Context, every time.Duration, notify func(string)) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			for _, c := range checkAlerts(now) {
+				notify(c)
+			}
+		}
+	}
 }
