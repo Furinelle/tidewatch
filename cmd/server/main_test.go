@@ -17,6 +17,7 @@ func setup(t *testing.T) {
 	mu.Lock()
 	latest = make(map[string]model.Report)
 	seen = make(map[string]time.Time)
+	down = make(map[string]bool)
 	mu.Unlock()
 }
 
@@ -57,5 +58,27 @@ func TestReport(t *testing.T) {
 				t.Errorf("存进 latest = %v，想要 %v", ok, tt.wantSaved)
 			}
 		})
+	}
+}
+
+func TestCheckAlerts(t *testing.T) {
+	setup(t)
+	now := time.Now()
+	steps := []struct {
+		ago  time.Duration
+		want int
+	}{
+		{10 * time.Second, 0},
+		{40 * time.Second, 1},
+		{50 * time.Second, 0},
+		{5 * time.Second, 1},
+		{5 * time.Second, 0},
+	}
+	for i, s := range steps {
+		seen["web-1"] = now.Add(-s.ago)
+		msgs := checkAlerts(now)
+		if len(msgs) != s.want {
+			t.Errorf("第 %d 步（%v 前上报）：返回 %d 条 %v，想要 %d 条", i+1, s.ago, len(msgs), msgs, s.want)
+		}
 	}
 }
