@@ -1,6 +1,6 @@
 # tidewatch
 
-用 Go 写的轻量服务器监控面板。每台机器上跑一个 agent，每 5 秒采集一次本机状态和到国内三网的延迟，上报给 server；server 在网页上用表格列出所有机器，超过 30 秒没收到上报的标为离线。
+用 Go 写的轻量服务器监控面板。每台机器上跑一个 agent，每 5 秒采集一次本机状态和到国内三网的延迟，上报给 server；server 在网页上用表格列出所有机器，超过 30 秒没收到上报的标为离线，机器掉线和恢复时各发一次告警。
 
 这是我学 Go 时从零手写的项目，还在开发中。
 
@@ -17,12 +17,15 @@ agent -name db-1  ──┘                                   └── GET /api
 - **agent**：采集 CPU、内存、磁盘、负载、开机时长和三网延迟，每 5 秒用 JSON 上报一次，请求头带 `Authorization: Bearer <token>`。
 - **server**：核对 token，把每台机器最近一次的上报和收到的时间存在内存里（`map` + `sync.Mutex`）。
 - **状态页**：`html/template` 渲染的表格，每 5 秒自动刷新。
+- **告警**：server 后台每 10 秒检查一次，机器掉线、恢复时各告警一次。默认写进 server 日志，配置了 Telegram bot 时发到 Telegram。
 
 ## 功能
 
 - 采集：CPU 使用率（采样 1 秒）、内存使用率、根分区 `/` 使用率、1 分钟负载、开机时长。
 - 三网延迟：到电信、联通、移动测速点的 TCP 连接耗时，三个同时测，每个最多等 2 秒；测不通的那一项不上报，页面上显示「——」。
 - 离线判定：server 超过 30 秒没收到某台机器的上报，就把它标为离线（整行变灰）。
+- 掉线告警：在线变离线时发一次「web-2 离线」，之后不重复；恢复上报后发一次「web-2 恢复在线」。
+- 优雅退出：agent 和 server 收到 Ctrl+C 或 `SIGTERM`（`kill`、`systemctl stop`）时，把手上的事做完再退出，退出码为 0。
 - 一台电脑可以用不同的 `-name` 起多个 agent，模拟多台机器。
 
 ## 运行
@@ -52,6 +55,22 @@ agent 的参数：
 | `-name` | 本机主机名 | 上报用的主机名 |
 | `-server` | `http://localhost:8080` | server 地址 |
 
+server 的环境变量：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `MONITOR_TOKEN` | 必填，和 agent 的一样 |
+| `TG_BOT_TOKEN` | 选填，Telegram bot 的 token |
+| `TG_CHAT_ID` | 选填，告警发给哪个 Telegram 会话 |
+
+`TG_BOT_TOKEN` 和 `TG_CHAT_ID` 都设了才发 Telegram，否则告警只写进 server 日志。日志版已在本机验证；Telegram 发送的代码已写好，还没有接真实的 bot 测过。
+
+跑测试：
+
+```bash
+go test -race ./...
+```
+
 ### 本机演示
 
 ```bash
@@ -62,6 +81,8 @@ export MONITOR_TOKEN=change-me
 ./bin/agent -name db-1 > /tmp/db-1.log 2>&1 &
 kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 ```
+
+停掉 web-2 后 30–40 秒，server 日志里出现一次 `告警： web-2 离线`；再起 web-2，10 秒内出现 `告警： web-2 恢复在线`。
 
 在 macOS（arm64）上测得：agent 二进制 9.5 MB、server 12 MB；运行时 agent 约占 14 MB 内存（RSS），server 约 15 MB。
 
@@ -99,22 +120,27 @@ kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 - **离线判定**：按 server 自己收到上报的时间（`time.Since`）判断，不用 agent 上报的 `timestamp`，这样 agent 机器的时钟不准也不会误判。
 - **状态页**：用 `html/template` 渲染，主机名这类 agent 发来的字段会自动转义，`-name '<script>…'` 只会显示成文字，不会被浏览器执行。模板遍历 map 时按键排序，每次刷新行的顺序都不变。拿锁复制完数据就解锁，再往浏览器写页面，减少占锁的时间。
 - **路由**：用 Go 1.22 起支持的带方法的路由，如 `POST /report`，方法不对自动回 405；`GET /{$}` 只匹配根路径，别的路径照常回 404。
+- **告警只发一次**：用一个 `map[主机名]bool` 记住「已经发过离线告警」，只有状态变化（在线→离线、离线→在线）时才发。拿锁时只做判断、收集要发的消息，解锁以后再发网络请求，Telegram 慢的时候不会卡住上报和状态页。
+- **后台检查和退出**：检查循环跑在单独的 goroutine 里，用 `time.Ticker` 加 `select` 等「到点了」或「该退出了」（`context` 结束），有测试保证 cancel 后 1 秒内退出，不会留下停不下来的 goroutine。
+- **token 不进日志**：调 Telegram 出错时，Go 返回的错误文字里带着完整 URL，也就带着 bot token。发送函数用 `errors.As` 取出里面真正的原因再返回，日志里只有「超时」这类原因。
+- **优雅退出**：agent 和 server 都用 `signal.NotifyContext` 接 Ctrl+C 和 `SIGTERM`。agent 做完当前一轮上报再退出；server 调 `http.Server.Shutdown`，不再接新连接、等正在处理的请求做完，`main` 等 `Shutdown` 返回后才结束。
+- **测试**：`httptest` 直接调 handler，表驱动覆盖没带 token、token 错、JSON 坏掉、正常上报；告警判断按时间顺序走 5 步，专门测「离线不重复发」和「恢复后不重复发」，曾抓到恢复后忘了改回状态、每 10 秒重复发「恢复在线」的 bug。
 
 ## 目录结构
 
 ```text
 cmd/agent/main.go         agent：采集、测延迟、定时上报
-cmd/server/main.go        server：接收上报、/api/status
+cmd/server/main.go        server：接收上报、/api/status、启动和优雅退出
 cmd/server/page.go        server：状态页和离线判定
+cmd/server/alert.go       server：掉线告警和 Telegram 发送
+cmd/server/main_test.go   server 的测试
 internal/model/report.go  agent 和 server 共用的上报结构 Report
 ```
 
 ## 计划中
 
 - 交叉编译 Linux 版 agent，部署到 VPS，用 systemd 管理。
-- 用 `httptest` 给 `/report` 写表驱动测试。
-- agent 收到 Ctrl+C 或 `SIGTERM` 时优雅退出。
-- 离线时发 Telegram 告警。
+- 状态持久化：现在状态只在内存里，server 重启后，重启前就已离线、之后一直没回来的机器既不显示也不告警。
 - 保存历史数据，画趋势图。
 - Linux 版 agent 改成自己解析 `/proc`。
 - server 端口改成可配置。
