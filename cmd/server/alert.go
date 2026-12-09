@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -40,4 +44,23 @@ func alertLoop(ctx context.Context, every time.Duration, notify func(string)) {
 			}
 		}
 	}
+}
+
+// sendTelegram 通过 Telegram Bot API 给 chatID 发一条文字消息。
+func sendTelegram(client *http.Client, botToken, chatID, text string) error {
+	resp, err := client.PostForm("https://api.telegram.org/bot"+botToken+"/sendMessage",
+		url.Values{"chat_id": {chatID}, "text": {text}})
+	if err != nil {
+		// 报错里带着完整 URL，URL 里有 bot token，只留下原因，免得 token 进日志
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("发送 Telegram 失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Telegram 返回 %s", resp.Status)
+	}
+	return nil
 }
