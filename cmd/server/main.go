@@ -6,7 +6,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Furinelle/tidewatch/internal/model"
@@ -54,7 +56,8 @@ func main() {
 	if token == "" {
 		log.Fatal("没有设置 MONITOR_TOKEN")
 	}
-
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /report", handleReport)
 	mux.HandleFunc("GET /api/status", handleStatus)
@@ -70,7 +73,16 @@ func main() {
 			}
 		}
 	}
-	go alertLoop(context.Background(), 10*time.Second, notify)
+	go alertLoop(ctx, 10*time.Second, notify)
+	srv := &http.Server{Addr: ":8080", Handler: mux}
+	go func() {
+		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+
 	log.Println("tidewatch server listening on :8080")
-	log.Fatal(http.ListenAndServe(":8080", mux))
+	<-ctx.Done()
+	srv.Shutdown(context.Background())
+	log.Println("server 已退出")
 }
