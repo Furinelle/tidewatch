@@ -122,7 +122,7 @@ func TestStatus(t *testing.T) {
 			if w.Code != http.StatusOK {
 				t.Errorf("状态码 = %d，想要 %d", w.Code, http.StatusOK)
 			}
-			ct := w.Header().Get("Content-Type")
+			ct := w.Result().Header.Get("Content-Type")
 			if ct != "application/json" {
 				t.Errorf("Content-Type = %q，想要 %q", ct, "application/json")
 			}
