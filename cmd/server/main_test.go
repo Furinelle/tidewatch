@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,5 +98,46 @@ func TestAlertLoopStops(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("cancel 以后 alertLoop 1 秒内没有退出")
+	}
+}
+
+func TestStatus(t *testing.T) {
+	tests := []struct {
+		name  string
+		hosts []string
+	}{
+		{"没有机器", nil},
+		{"一台机器", []string{"web-1"}},
+		{"两台机器", []string{"web-1", "db-1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setup(t)
+			for _, h := range tt.hosts {
+				latest[h] = model.Report{Hostname: h}
+			}
+			req := httptest.NewRequest("GET", "/api/status", nil)
+			w := httptest.NewRecorder()
+			handleStatus(w, req)
+			if w.Code != http.StatusOK {
+				t.Errorf("状态码 = %d，想要 %d", w.Code, http.StatusOK)
+			}
+			ct := w.Header().Get("Content-Type")
+			if ct != "application/json" {
+				t.Errorf("Content-Type = %q，想要 %q", ct, "application/json")
+			}
+			var got map[string]model.Report
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatalf("响应不是合法的 JSON：%v", err)
+			}
+			if len(got) != len(tt.hosts) {
+				t.Errorf("返回了 %d 台机器，想要 %d 台", len(got), len(tt.hosts))
+			}
+			for _, h := range tt.hosts {
+				if _, ok := got[h]; !ok {
+					t.Errorf("响应里没有 %s", h)
+				}
+			}
+		})
 	}
 }
