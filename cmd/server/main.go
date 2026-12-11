@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"log"
 	"net/http"
 	"os"
@@ -52,6 +53,8 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	addr := flag.String("addr", ":8080", "监听地址")
+	flag.Parse()
 	token = os.Getenv("MONITOR_TOKEN")
 	if token == "" {
 		log.Fatal("没有设置 MONITOR_TOKEN")
@@ -74,14 +77,14 @@ func main() {
 		}
 	}
 	go alertLoop(ctx, 10*time.Second, notify)
-	srv := &http.Server{Addr: ":8080", Handler: mux}
+	srv := &http.Server{Addr: *addr, Handler: mux}
 	go func() {
 		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 			log.Fatal(err)
 		}
 	}()
 
-	log.Println("tidewatch server listening on :8080")
+	log.Println("tidewatch server listening on", *addr)
 	<-ctx.Done()
 	srv.Shutdown(context.Background())
 	log.Println("server 已退出")
