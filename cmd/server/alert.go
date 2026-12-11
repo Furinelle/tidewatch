@@ -12,13 +12,16 @@ import (
 // down 记录已经发过离线告警的机器，和 latest、seen 一样由 mu 保护。
 var down = make(map[string]bool)
 
+// alertGrace 是告警宽限期：判定离线以后再等这么久还没恢复，才发离线告警。
+const alertGrace = 180 * time.Second
+
 // checkAlerts 找出状态刚发生变化的机器，返回要发的告警文字。
 func checkAlerts(now time.Time) []string {
 	var msgs []string
 	mu.Lock()
 	defer mu.Unlock()
 	for name, t := range seen {
-		offline := now.Sub(t) >= offlineAfter
+		offline := now.Sub(t) >= offlineAfter+alertGrace
 		if offline && !down[name] {
 			msgs = append(msgs, name+" 离线")
 			down[name] = true

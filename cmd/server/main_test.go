@@ -71,8 +71,10 @@ func TestCheckAlerts(t *testing.T) {
 		want int
 	}{
 		{10 * time.Second, 0},
-		{40 * time.Second, 1},
-		{50 * time.Second, 0},
+		{offlineAfter + 10*time.Second, 0},
+		{5 * time.Second, 0},
+		{offlineAfter + alertGrace + 10*time.Second, 1},
+		{offlineAfter + alertGrace + 20*time.Second, 0},
 		{5 * time.Second, 1},
 		{5 * time.Second, 0},
 	}
