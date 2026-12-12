@@ -51,9 +51,9 @@ func collect(name string) (model.Report, error) {
 }
 
 var targets = map[string]string{
-	"ct": "gd-ct-v4.ip.zstaticcdn.com:80",
-	"cu": "gd-cu-v4.ip.zstaticcdn.com:80",
-	"cm": "gd-cm-v4.ip.zstaticcdn.com:80",
+	"ct": "sh-ct-v4.ip.zstaticcdn.com:80",
+	"cu": "sh-cu-v4.ip.zstaticcdn.com:80",
+	"cm": "sh-cm-v4.ip.zstaticcdn.com:80",
 }
 
 // measureLatency 同时测三网的 TCP 连接耗时，返回 键 → 毫秒；测不通的不放键。
