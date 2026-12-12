@@ -1,8 +1,10 @@
 # tidewatch
 
-用 Go 写的轻量服务器监控面板。每台机器上跑一个 agent，每 5 秒采集一次本机状态和到国内三网的延迟，上报给 server；server 在网页上用表格列出所有机器，超过 30 秒没收到上报的标为离线，机器掉线和恢复时各发一次告警。
+用 Go 写的轻量服务器监控面板。每台机器上跑一个 agent，每 5 秒采集一次本机状态和到国内三网的延迟，上报给 server；server 在网页上用表格列出所有机器，超过 30 秒没收到上报的标为离线；离线后再过 3 分钟宽限期还没恢复才发告警，恢复时再发一次。
 
-这是我学 Go 时从零开始写的项目，还在开发中。核心逻辑是我自己写的，测试里的辅助函数、Telegram 发送函数和这份 README 借助了 AI。
+已部署在一台 VPS 上：<https://tide.furina.ai>。
+
+这是我学 Go 时从零开始写的项目，还在开发中。核心逻辑是我自己写的，测试里的辅助函数、Telegram 发送函数、部署用的 systemd unit 和部署脚本、CI 配置和这份 README 借助了 AI。
 
 ![状态页：两台在线，一台离线](docs/screenshot.png)
 
@@ -17,14 +19,14 @@ agent -name db-1  ──┘                                   └── GET /api
 - **agent**：采集 CPU、内存、磁盘、负载、开机时长和三网延迟，每 5 秒用 JSON 上报一次，请求头带 `Authorization: Bearer <token>`。
 - **server**：核对 token，把每台机器最近一次的上报和收到的时间存在内存里（`map` + `sync.Mutex`）。
 - **状态页**：`html/template` 渲染的表格，每 5 秒自动刷新。
-- **告警**：server 后台每 10 秒检查一次，机器掉线、恢复时各告警一次。默认写进 server 日志，配置了 Telegram bot 时发到 Telegram。
+- **告警**：server 后台每 10 秒检查一次，机器离线超过宽限期、恢复时各告警一次。默认写进 server 日志，配置了 Telegram bot 时发到 Telegram。
 
 ## 功能
 
 - 采集：CPU 使用率（采样 1 秒）、内存使用率、根分区 `/` 使用率、1 分钟负载、开机时长。
 - 三网延迟：到电信、联通、移动测速点的 TCP 连接耗时，三个同时测，每个最多等 2 秒；测不通的那一项不上报，页面上显示「——」。
 - 离线判定：server 超过 30 秒没收到某台机器的上报，就把它标为离线（整行变灰）。
-- 掉线告警：在线变离线时发一次「web-2 离线」，之后不重复；恢复上报后发一次「web-2 恢复在线」。
+- 掉线告警：离线以后再等 3 分钟宽限期（参考 Komari 的默认值），还没恢复才发一次「web-2 离线」，之后不重复；恢复上报后发一次「web-2 恢复在线」。宽限期内就恢复的（比如重启升级 agent），离线和恢复都不发。
 - 优雅退出：agent 和 server 收到 Ctrl+C 或 `SIGTERM`（`kill`、`systemctl stop`）时，把手上的事做完再退出，退出码为 0。
 - 一台电脑可以用不同的 `-name` 起多个 agent，模拟多台机器。
 
@@ -39,7 +41,7 @@ go build -o bin/ ./cmd/...
 编出 `bin/server` 和 `bin/agent` 两个可执行文件。server 和 agent 都从环境变量 `MONITOR_TOKEN` 读 token，两边必须一样，没设置就直接退出。
 
 ```bash
-# 终端 1：server，监听 :8080（端口暂时写死在代码里）
+# 终端 1：server，默认监听 :8080
 MONITOR_TOKEN=change-me ./bin/server
 
 # 终端 2：agent
@@ -55,6 +57,12 @@ agent 的参数：
 | `-name` | 本机主机名 | 上报用的主机名 |
 | `-server` | `http://localhost:8080` | server 地址 |
 
+server 的参数：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-addr` | `:8080` | 监听地址，部署时用 `127.0.0.1:端口` 只监听本机 |
+
 server 的环境变量：
 
 | 环境变量 | 说明 |
@@ -63,7 +71,7 @@ server 的环境变量：
 | `TG_BOT_TOKEN` | 选填，Telegram bot 的 token |
 | `TG_CHAT_ID` | 选填，告警发给哪个 Telegram 会话 |
 
-`TG_BOT_TOKEN` 和 `TG_CHAT_ID` 都设了才发 Telegram，否则告警只写进 server 日志。日志版已在本机验证；Telegram 发送的代码已写好，还没有接真实的 bot 测过。
+`TG_BOT_TOKEN` 和 `TG_CHAT_ID` 都设了才发 Telegram，否则告警只写进 server 日志。日志版在本机验证过，Telegram 版在 VPS 上用真实的 bot 验证过（离线、恢复各收到一条）。
 
 跑测试：
 
@@ -82,9 +90,23 @@ export MONITOR_TOKEN=change-me
 kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 ```
 
-停掉 web-2 后 30–40 秒，server 日志里出现一次 `告警： web-2 离线`；再起 web-2，10 秒内出现 `告警： web-2 恢复在线`。
+停掉 web-2 后约 3 分 30 秒到 3 分 40 秒（30 秒离线判定 + 3 分钟宽限期 + 最多 10 秒的检查间隔），server 日志里出现一次 `告警： web-2 离线`；再起 web-2，10 秒内出现 `告警： web-2 恢复在线`。
 
-在 macOS（arm64）上测得：agent 二进制 9.5 MB、server 12 MB；运行时 agent 约占 14 MB 内存（RSS），server 约 15 MB。
+在 macOS（arm64）上测得：agent 二进制 9.5 MB、server 12 MB；运行时 agent 约占 14 MB 内存（RSS），server 约 15 MB。Linux arm64 上：server 二进制 13 MB、agent 9.6 MB，运行时 server 约 9 MB（RSS）。
+
+## 部署
+
+现在跑在一台 Ubuntu 24.04 arm64 的 VPS 上，server 和 agent 在同一台机器，用 systemd 管理，外面通过 Cloudflare Tunnel 访问：
+
+```text
+浏览器 ──https──> Cloudflare ──Tunnel──> cloudflared ──> server 127.0.0.1:18080 <── agent
+```
+
+- 交叉编译：`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/linux/ ./cmd/...`，静态链接，不挑 glibc 版本。
+- 程序放在 `/opt/tidewatch/`，systemd unit 见 [`deploy/`](deploy/)：`Restart=on-failure` 异常退出 5 秒后重启；`DynamicUser=yes` 用临时分配的无权限用户运行，不用 root。
+- token 放在 `/etc/tidewatch/*.env`（权限 600，只有 root 能读），unit 用 `EnvironmentFile` 读进来，不写进 unit 文件和命令行（unit 文件谁都能读，命令行 `ps aux` 谁都能看到）。
+- server 只监听 `127.0.0.1`，端口不对外开放，外面只能经过 Tunnel 访问，防火墙不用改。
+- 更新：`deploy/deploy.sh <ssh 主机>` 编译、上传，把旧程序留一份 `.bak` 再替换和重启；出问题把 `.bak` 拷回去重启就是回滚。
 
 ## 接口
 
@@ -124,7 +146,9 @@ kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 - **后台检查和退出**：检查循环跑在单独的 goroutine 里，用 `time.Ticker` 加 `select` 等「到点了」或「该退出了」（`context` 结束），有测试保证 cancel 后 1 秒内退出，不会留下停不下来的 goroutine。
 - **token 不进日志**：调 Telegram 出错时，Go 返回的错误文字里带着完整 URL，也就带着 bot token。发送函数用 `errors.As` 取出里面真正的原因再返回，日志里只有「超时」这类原因。
 - **优雅退出**：agent 和 server 都用 `signal.NotifyContext` 接 Ctrl+C 和 `SIGTERM`。agent 做完当前一轮上报再退出；server 调 `http.Server.Shutdown`，不再接新连接、等正在处理的请求做完，`main` 等 `Shutdown` 返回后才结束。
-- **测试**：`httptest` 直接调 handler，表驱动覆盖没带 token、token 错、JSON 坏掉、正常上报；告警判断按时间顺序走 5 步，专门测「离线不重复发」和「恢复后不重复发」，曾抓到恢复后忘了改回状态、每 10 秒重复发「恢复在线」的 bug。
+- **宽限期**：Komari 是事件驱动的，连接断开后开一个 goroutine 睡一段时间，醒来再用连接编号判断期间有没有重连过。tidewatch 是轮询的，每轮都按最新的上报时间重新算，agent 回来以后上报时间自然更新，所以宽限期只是告警的门槛比页面离线的门槛再长 3 分钟，不需要额外的 goroutine 和连接编号。
+- **测试**：`httptest` 直接调 handler，表驱动覆盖没带 token、token 错、JSON 坏掉、正常上报，以及 `/api/status` 的状态码、`Content-Type` 和返回的机器；告警判断按时间顺序走 7 步，专门测「宽限期内回来不发」「离线不重复发」和「恢复后不重复发」，时长用常量相加来写，改宽限期时测试不用跟着改；曾抓到恢复后忘了改回状态、每 10 秒重复发「恢复在线」的 bug。
+- **CI**：GitHub Actions 每次推送和 PR 都跑 `go vet` 和 `go test -race`。
 
 ## 目录结构
 
@@ -135,12 +159,12 @@ cmd/server/page.go        server：状态页和离线判定
 cmd/server/alert.go       server：掉线告警和 Telegram 发送
 cmd/server/main_test.go   server 的测试
 internal/model/report.go  agent 和 server 共用的上报结构 Report
+deploy/                   systemd unit 和更新用的部署脚本
+.github/workflows/        CI
 ```
 
 ## 计划中
 
-- 交叉编译 Linux 版 agent，部署到 VPS，用 systemd 管理。
 - 状态持久化：现在状态只在内存里，server 重启后，重启前就已离线、之后一直没回来的机器既不显示也不告警。
 - 保存历史数据，画趋势图。
 - Linux 版 agent 改成自己解析 `/proc`。
-- server 端口改成可配置。
