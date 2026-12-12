@@ -132,8 +132,6 @@ func main() {
 			err = send(client, *server+"/report", token, rep)
 			if err != nil {
 				log.Println("上报失败：", err)
-			} else {
-				log.Printf("已上报：CPU %.1f%%，内存 %.1f%%", rep.CPU, rep.Mem)
 			}
 		}
 		select {
