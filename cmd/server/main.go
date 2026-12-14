@@ -54,11 +54,18 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	addr := flag.String("addr", ":8080", "监听地址")
+	dbPath := flag.String("db", "tidewatch.db", "SQLite 数据库文件")
 	flag.Parse()
 	token = os.Getenv("MONITOR_TOKEN")
 	if token == "" {
 		log.Fatal("没有设置 MONITOR_TOKEN")
 	}
+	var err error
+	db, err = openDB(*dbPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	mux := http.NewServeMux()

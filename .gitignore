@@ -6,3 +6,7 @@
 # 本地配置，里面可能有 token
 .env
 .vscode/
+
+# 本机跑出来的 SQLite 数据库
+*.db
+*.db-*
