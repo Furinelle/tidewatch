@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,22 @@ func setup(t *testing.T) {
 	seen = make(map[string]time.Time)
 	down = make(map[string]bool)
 	mu.Unlock()
+	d, err := openDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	db = d
+}
+
+// countRows 返回 reports 表里 host 这台机器有几行。
+func countRows(t *testing.T, host string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM reports WHERE host = ?", host).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // postReport 带上 auth（Authorization 头，空字符串表示不带）和 body，调一次 handleReport，返回记录下来的响应。
