@@ -71,6 +71,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	if err := loadLatest(); err != nil {
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	mux := http.NewServeMux()

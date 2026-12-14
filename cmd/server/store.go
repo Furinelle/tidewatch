@@ -44,3 +44,39 @@ func saveReport(rep model.Report, t time.Time) error {
 	_, err = db.Exec("INSERT INTO reports (host,ts,cpu,mem,disk,load1,latency) VALUES (?,?,?,?,?,?,?)", rep.Hostname, t.Unix(), rep.CPU, rep.Mem, rep.Disk, rep.Load1, string(lat))
 	return err
 }
+
+// loadLatest 从数据库取出每台机器最近一次的上报，放回 latest 和 seen，server 启动时调用。
+func loadLatest() error {
+	rows, err := db.Query("SELECT DISTINCT host FROM reports")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var hosts []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return err
+		}
+		hosts = append(hosts, h)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, h := range hosts {
+		var rep model.Report
+		var ts int64
+		var lat string
+		if err := db.QueryRow("SELECT host, ts, cpu, mem, disk, load1, latency FROM reports WHERE host = ? ORDER BY ts DESC LIMIT 1", h).Scan(&rep.Hostname, &ts, &rep.CPU, &rep.Mem, &rep.Disk, &rep.Load1, &lat); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(lat), &rep.Latency); err != nil {
+			return err
+		}
+		mu.Lock()
+		latest[h] = rep
+		seen[h] = time.Unix(ts, 0)
+		mu.Unlock()
+	}
+	return nil
+}
