@@ -38,10 +38,15 @@ func handleReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	now := time.Now()
 	mu.Lock()
 	latest[rep.Hostname] = rep
-	seen[rep.Hostname] = time.Now()
+	seen[rep.Hostname] = now
 	mu.Unlock()
+	if err := saveReport(rep, now); err != nil {
+		log.Println("写数据库失败：", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
 }
 
 // handleStatus 返回所有机器的最新状态。

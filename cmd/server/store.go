@@ -2,7 +2,10 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
+	"time"
 
+	"github.com/Furinelle/tidewatch/internal/model"
 	_ "modernc.org/sqlite"
 )
 
@@ -30,4 +33,14 @@ CREATE INDEX IF NOT EXISTS reports_host_ts ON reports (host,ts);`)
 		return nil, err
 	}
 	return d, nil
+}
+
+// saveReport 把一条上报写进 reports 表，t 是 server 收到它的时间。
+func saveReport(rep model.Report, t time.Time) error {
+	lat, err := json.Marshal(rep.Latency)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("INSERT INTO reports (host,ts,cpu,mem,disk,load1,latency) VALUES (?,?,?,?,?,?,?)", rep.Hostname, t.Unix(), rep.CPU, rep.Mem, rep.Disk, rep.Load1, string(lat))
+	return err
 }

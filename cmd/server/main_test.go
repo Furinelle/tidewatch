@@ -76,6 +76,10 @@ func TestReport(t *testing.T) {
 			if ok != tt.wantSaved {
 				t.Errorf("存进 latest = %v，想要 %v", ok, tt.wantSaved)
 			}
+			got := countRows(t, "web-1") == 1
+			if got != tt.wantSaved {
+				t.Errorf("写进数据库 = %v，想要 %v", got, tt.wantSaved)
+			}
 		})
 	}
 }
