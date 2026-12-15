@@ -80,6 +80,7 @@ func main() {
 	mux.HandleFunc("POST /report", handleReport)
 	mux.HandleFunc("GET /api/status", handleStatus)
 	mux.HandleFunc("GET /{$}", handlePage)
+	mux.HandleFunc("GET /api/history", handleHistory)
 	notify := func(msg string) { log.Println("告警：", msg) }
 	bot, chat := os.Getenv("TG_BOT_TOKEN"), os.Getenv("TG_CHAT_ID")
 	if bot != "" && chat != "" {
