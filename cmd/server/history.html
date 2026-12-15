@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>趋势图 - tidewatch</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888;
+  }
+}
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 2em; background: var(--page); color: var(--text); }
+a { color: inherit; }
+h1 { margin: 0.2em 0; }
+.ranges { display: flex; gap: 8px; margin: 1em 0; }
+.ranges button { font: inherit; font-size: 14px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-2); cursor: pointer; }
+.ranges button[aria-pressed="true"] { color: var(--text); font-weight: 600; border-color: var(--axis); }
+#msg { color: var(--text-2); }
+#charts { transition: opacity 0.2s; }
+#charts.loading { opacity: 0.5; }
+.card { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; }
+.card h2 { font-size: 15px; margin: 0 0 6px; }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--text-2); margin-bottom: 4px; }
+.key { display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; border-radius: 1px; }
+svg { display: block; width: 100%; height: 200px; touch-action: pan-y; }
+svg text { fill: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; z-index: 2; display: none; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); white-space: nowrap; }
+.tip .time { color: var(--text-2); margin-bottom: 2px; }
+.tip b { color: var(--text); margin-right: 6px; }
+.tip .row { color: var(--text-2); }
+details { margin-top: 8px; }
+table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 8px; }
+th, td { border: 1px solid var(--grid); padding: 2px 10px; text-align: right; }
+</style>
+</head>
+<body>
+<a href="/">← 返回状态页</a>
+<h1 id="title">趋势图</h1>
+<div class="ranges" role="group" aria-label="时间范围">
+<button data-range="3600">1 小时</button>
+<button data-range="21600">6 小时</button>
+<button data-range="86400">24 小时</button>
+<button data-range="604800">7 天</button>
+</div>
+<p id="msg"></p>
+<div id="charts"></div>
+<details>
+<summary>数据表</summary>
+<table>
+<thead><tr><th>时间</th><th>CPU</th><th>内存</th><th>磁盘</th><th>负载</th><th>电信</th><th>联通</th><th>移动</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</details>
+<script>
+// 每张图画哪几条线。get 取不到值（比如这一项延迟没测通）时返回 undefined，线在那里断开。
+const CHARTS = [
+  {title: "使用率（%）", max: 100, fmt: v => v.toFixed(1) + "%", series: [
+    {name: "CPU", color: "--s1", get: p => p.cpu},
+    {name: "内存", color: "--s2", get: p => p.mem},
+    {name: "磁盘", color: "--s3", get: p => p.disk},
+  ]},
+  {title: "1 分钟负载", fmt: v => v.toFixed(2), series: [
+    {name: "负载", color: "--s1", get: p => p.load1},
+  ]},
+  {title: "三网延迟（ms）", fmt: v => v.toFixed(1) + " ms", series: [
+    {name: "电信", color: "--s1", get: p => p.latency?.ct},
+    {name: "联通", color: "--s2", get: p => p.latency?.cu},
+    {name: "移动", color: "--s3", get: p => p.latency?.cm},
+  ]},
+];
+const NS = "http://www.w3.org/2000/svg";
+const H = 200, ML = 40, MR = 12, MT = 8, MB = 22;
+const host = new URLSearchParams(location.search).get("host");
+const charts = document.getElementById("charts");
+const msg = document.getElementById("msg");
+let range = 3600;
+let last = null; // 最近一次拿到的数据，窗口大小变了用它重画
+
+const pad = n => String(n).padStart(2, "0");
+const fmtDate = ts => { const d = new Date(ts * 1000); return (d.getMonth() + 1) + "-" + pad(d.getDate()); };
+function fmtTime(ts, date, sec) {
+  const d = new Date(ts * 1000);
+  let s = pad(d.getHours()) + ":" + pad(d.getMinutes());
+  if (sec) s += ":" + pad(d.getSeconds());
+  return date ? fmtDate(ts) + " " + s : s;
+}
+
+function svgEl(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// niceStep 把 x 往上取成 1、2、5 乘 10 的几次方，刻度好读。
+function niceStep(x) {
+  const p = Math.pow(10, Math.floor(Math.log10(x)));
+  const n = x / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+
+// 时间轴刻度：挑一个间隔，让整段时间里最多 7 个刻度，并按本地时间对齐整点。
+function timeTicks(from, to) {
+  const ivs = [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
+  const iv = ivs.find(v => (to - from) / v <= 7) || 172800;
+  const off = -new Date().getTimezoneOffset() * 60;
+  const ticks = [];
+  for (let t = Math.ceil((from + off) / iv) * iv - off; t <= to; t += iv) ticks.push(t);
+  return {ticks, date: iv >= 86400};
+}
+
+// 两个相邻的点隔得比平常久 3 倍以上，就当成中间没数据（agent 掉线），线断开。
+function gapLimit(pts) {
+  const d = [];
+  for (let i = 1; i < pts.length; i++) d.push(pts[i].ts - pts[i - 1].ts);
+  d.sort((a, b) => a - b);
+  return d.length ? d[Math.floor(d.length / 2)] * 3 : Infinity;
+}
+
+function drawChart(cfg, pts, from, to) {
+  const card = document.createElement("div");
+  card.className = "card";
+  const h2 = document.createElement("h2");
+  h2.textContent = cfg.title;
+  card.appendChild(h2);
+  if (cfg.series.length > 1) {
+    const lg = document.createElement("div");
+    lg.className = "legend";
+    for (const s of cfg.series) {
+      const item = document.createElement("span");
+      const key = document.createElement("i");
+      key.className = "key";
+      key.style.background = "var(" + s.color + ")";
+      item.append(key, s.name);
+      lg.appendChild(item);
+    }
+    card.appendChild(lg);
+  }
+  const svg = svgEl("svg", {role: "img", "aria-label": cfg.title + "趋势图"}, card);
+  const tip = document.createElement("div");
+  tip.className = "tip";
+  card.appendChild(tip);
+  charts.appendChild(card);
+
+  const W = svg.clientWidth;
+  const x = ts => ML + (ts - from) / (to - from) * (W - ML - MR);
+  let top = cfg.max;
+  if (!top) {
+    let m = 0;
+    for (const p of pts) for (const s of cfg.series) { const v = s.get(p); if (v != null && v > m) m = v; }
+    top = m > 0 ? m : 1;
+  }
+  const step = niceStep(top / 4);
+  top = Math.ceil(top / step) * step;
+  const y = v => MT + (1 - v / top) * (H - MT - MB);
+
+  // 网格线和纵轴刻度
+  for (let v = 0; v <= top + step / 2; v += step) {
+    svgEl("line", {x1: ML, x2: W - MR, y1: y(v), y2: y(v)}, svg).style.stroke = v === 0 ? "var(--axis)" : "var(--grid)";
+    svgEl("text", {x: ML - 6, y: y(v) + 4, "text-anchor": "end"}, svg).textContent = +v.toFixed(2);
+  }
+  // 横轴刻度
+  const tt = timeTicks(from, to);
+  for (const t of tt.ticks) {
+    svgEl("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, svg).textContent = tt.date ? fmtDate(t) : fmtTime(t, false, false);
+  }
+
+  // 折线：没值或者隔太久就断开；断开后孤零零的一个点画成小圆点
+  const limit = gapLimit(pts);
+  for (const s of cfg.series) {
+    let d = "", seg = [];
+    const flush = () => {
+      if (seg.length === 1) svgEl("circle", {cx: seg[0][0], cy: seg[0][1], r: 2}, svg).style.fill = "var(" + s.color + ")";
+      seg = [];
+    };
+    pts.forEach((p, i) => {
+      const v = s.get(p);
+      if (v == null || (i > 0 && p.ts - pts[i - 1].ts > limit)) flush();
+      if (v == null) return;
+      const pt = [x(p.ts).toFixed(1), y(v).toFixed(1)];
+      d += (seg.length ? "L" : "M") + pt[0] + " " + pt[1];
+      seg.push(pt);
+    });
+    flush();
+    const path = svgEl("path", {d, fill: "none", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}, svg);
+    path.style.stroke = "var(" + s.color + ")";
+  }
+
+  // 悬停：竖线吸到最近的点，提示框列出这个时刻每条线的值
+  const cross = svgEl("line", {y1: MT, y2: H - MB, visibility: "hidden"}, svg);
+  cross.style.stroke = "var(--axis)";
+  const dots = cfg.series.map(s => {
+    const c = svgEl("circle", {r: 4, "stroke-width": 2, visibility: "hidden"}, svg);
+    c.style.fill = "var(" + s.color + ")";
+    c.style.stroke = "var(--surface)";
+    return c;
+  });
+  const hide = () => {
+    cross.setAttribute("visibility", "hidden");
+    dots.forEach(c => c.setAttribute("visibility", "hidden"));
+    tip.style.display = "none";
+  };
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("pointermove", e => {
+    if (!pts.length) return;
+    const sr = svg.getBoundingClientRect(), cr = card.getBoundingClientRect();
+    const mx = e.clientX - sr.left;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(x(p.ts) - mx) < Math.abs(x(best.ts) - mx)) best = p;
+    const bx = x(best.ts);
+    cross.setAttribute("x1", bx);
+    cross.setAttribute("x2", bx);
+    cross.setAttribute("visibility", "visible");
+    tip.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "time";
+    head.textContent = fmtTime(best.ts, true, true);
+    tip.appendChild(head);
+    cfg.series.forEach((s, i) => {
+      const v = s.get(best);
+      dots[i].setAttribute("visibility", v == null ? "hidden" : "visible");
+      if (v != null) { dots[i].setAttribute("cx", bx); dots[i].setAttribute("cy", y(v)); }
+      const row = document.createElement("div");
+      row.className = "row";
+      const key = document.createElement("i");
+      key.className = "key";
+      key.style.background = "var(" + s.color + ")";
+      const b = document.createElement("b");
+      b.textContent = v == null ? "—" : cfg.fmt(v);
+      row.append(key, b, s.name);
+      tip.appendChild(row);
+    });
+    tip.style.display = "block";
+    // svg 元素没有 offsetLeft，用两个矩形相减算出图在卡片里的位置；右边放不下就放到竖线左边
+    const ox = sr.left - cr.left;
+    let left = ox + bx + 16;
+    if (left + tip.offsetWidth > card.clientWidth) left = ox + bx - 16 - tip.offsetWidth;
+    tip.style.left = left + "px";
+    tip.style.top = sr.top - cr.top + 8 + "px";
+  });
+}
+
+// 数据表：从新到旧，和图上是同一批点
+function fillTable(pts) {
+  const body = document.getElementById("rows");
+  body.replaceChildren();
+  const f = (v, n) => v == null ? "—" : v.toFixed(n);
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    const tr = document.createElement("tr");
+    for (const c of [fmtTime(p.ts, true, true), f(p.cpu, 1), f(p.mem, 1), f(p.disk, 1), f(p.load1, 2),
+                     f(p.latency?.ct, 1), f(p.latency?.cu, 1), f(p.latency?.cm, 1)]) {
+      const td = document.createElement("td");
+      td.textContent = c;
+      tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+}
+
+function render() {
+  charts.replaceChildren();
+  for (const cfg of CHARTS) drawChart(cfg, last.pts, last.from, last.to);
+  fillTable(last.pts);
+  msg.textContent = last.pts.length ? "" : "这段时间没有数据。";
+}
+
+async function load() {
+  document.querySelectorAll(".ranges button").forEach(b => b.setAttribute("aria-pressed", b.dataset.range == range));
+  const to = Math.floor(Date.now() / 1000), from = to - range;
+  charts.classList.add("loading");
+  try {
+    const res = await fetch("/api/history?host=" + encodeURIComponent(host) + "&from=" + from + "&to=" + to);
+    if (!res.ok) throw new Error(res.status + " " + res.statusText);
+    last = {pts: await res.json(), from, to};
+    render();
+  } catch (e) {
+    msg.textContent = "加载失败：" + e.message;
+  }
+  charts.classList.remove("loading");
+}
+
+if (!host) {
+  msg.textContent = "地址里缺少 host 参数，请从状态页点主机名进来。";
+} else {
+  document.getElementById("title").textContent = host;
+  document.title = host + " 趋势图 - tidewatch";
+  document.querySelectorAll(".ranges button").forEach(b => b.addEventListener("click", () => { range = +b.dataset.range; load(); }));
+  addEventListener("resize", () => { if (last) render(); });
+  load();
+}
+</script>
+</body>
+</html>

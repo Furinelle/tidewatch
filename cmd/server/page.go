@@ -47,6 +47,7 @@ body { font-family: sans-serif; margin: 2em; }
 table { border-collapse: collapse; }
 th, td { border: 1px solid #ccc; padding: 4px 12px; text-align: right; }
 .offline { color: #999; background: #f4f4f4; }
+a { color: inherit; }
 </style>
 </head>
 <body>
@@ -55,7 +56,7 @@ th, td { border: 1px solid #ccc; padding: 4px 12px; text-align: right; }
 <tr><th>主机</th><th>状态</th><th>CPU</th><th>内存</th><th>磁盘</th><th>负载</th><th>电信</th><th>联通</th><th>移动</th><th>最后上报</th></tr>
 {{range .}}
 <tr{{if not .Online}} class="offline"{{end}}>
-<td>{{.Rep.Hostname}}</td>
+<td><a href="/history?host={{.Rep.Hostname}}">{{.Rep.Hostname}}</a></td>
 <td>{{if .Online}}在线{{else}}离线{{end}}</td>
 <td>{{printf "%.1f" .Rep.CPU}}%</td>
 <td>{{printf "%.1f" .Rep.Mem}}%</td>
