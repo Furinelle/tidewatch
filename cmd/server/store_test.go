@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -44,5 +45,47 @@ func TestLoadLatest(t *testing.T) {
 		if got := seen[tt.host]; !got.Equal(tt.wantAt) {
 			t.Errorf("%s 的上报时间 = %v，想要 %v", tt.host, got, tt.wantAt)
 		}
+	}
+}
+
+func TestDeleteBefore(t *testing.T) {
+	setup(t)
+	now := time.Now()
+	ages := []time.Duration{
+		8 * 24 * time.Hour,
+		keepFor,
+		6 * 24 * time.Hour,
+	}
+	const wantDeleted, wantLeft = 1, 2
+	for _, age := range ages {
+		if err := saveReport(model.Report{Hostname: "web-1"}, now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := deleteBefore(now.Add(-keepFor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != wantDeleted {
+		t.Errorf("删了 %d 行，想要 %d 行", n, wantDeleted)
+	}
+	if got := countRows(t, "web-1"); got != wantLeft {
+		t.Errorf("剩下 %d 行，想要 %d 行", got, wantLeft)
+	}
+}
+
+func TestCleanupLoopStops(t *testing.T) {
+	setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		cleanupLoop(ctx, time.Millisecond, keepFor)
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancel 以后 cleanupLoop 1 秒内没有退出")
 	}
 }

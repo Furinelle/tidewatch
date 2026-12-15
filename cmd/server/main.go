@@ -94,6 +94,7 @@ func main() {
 		}
 	}
 	go alertLoop(ctx, 10*time.Second, notify)
+	go cleanupLoop(ctx, time.Hour, keepFor)
 	srv := &http.Server{Addr: *addr, Handler: mux}
 	go func() {
 		if err := srv.ListenAndServe(); err != http.ErrServerClosed {

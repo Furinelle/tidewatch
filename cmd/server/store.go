@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"time"
 
 	"github.com/Furinelle/tidewatch/internal/model"
@@ -79,4 +81,36 @@ func loadLatest() error {
 		mu.Unlock()
 	}
 	return nil
+}
+
+// keepFor 是历史数据保留多久，更早的由 cleanupLoop 删掉。
+const keepFor = 7 * 24 * time.Hour
+
+// deleteBefore 删掉 t 以前的上报，返回删了多少行。
+func deleteBefore(t time.Time) (int64, error) {
+	res, err := db.Exec("DELETE FROM reports WHERE ts < ?", t.Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// cleanupLoop 每隔 every 删一次超过 keep 的旧数据；ctx 结束时返回。
+func cleanupLoop(ctx context.Context, every, keep time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			n, err := deleteBefore(now.Add(-keep))
+			if err != nil {
+				log.Println("清理旧数据失败：", err)
+			}
+			if n > 0 {
+				log.Printf("清理了 %d 条旧数据", n)
+			}
+		}
+	}
 }
