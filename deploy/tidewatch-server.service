@@ -5,8 +5,9 @@ After=network-online.target
 
 [Service]
 EnvironmentFile=/etc/tidewatch/server.env
-ExecStart=/opt/tidewatch/server -addr 127.0.0.1:18080
+ExecStart=/opt/tidewatch/server -addr 127.0.0.1:18080 -db /var/lib/tidewatch/tidewatch.db
 DynamicUser=yes
+StateDirectory=tidewatch
 Restart=on-failure
 RestartSec=5
 
