@@ -4,7 +4,7 @@
 
 已部署在一台 VPS 上：<https://tide.furina.ai>。
 
-这是我学 Go 时从零开始写的项目，还在开发中。核心逻辑是我自己写的，测试里的辅助函数、Telegram 发送函数、趋势图页面、部署用的 systemd unit 和部署脚本、CI 配置和这份 README 借助了 AI。
+这是我学 Go 时从零开始写的项目，还在开发中。核心逻辑是我自己写的，测试里的辅助函数、Telegram 发送函数、趋势图页面、压测工具里的样板代码和测试、压测脚本、pprof 开关、部署用的 systemd unit 和部署脚本、CI 配置和这份 README 借助了 AI。
 
 ![状态页：两台在线，一台离线](docs/screenshot.png)
 
@@ -69,6 +69,7 @@ server 的参数：
 | --- | --- | --- |
 | `-addr` | `:8080` | 监听地址，部署时用 `127.0.0.1:端口` 只监听本机 |
 | `-db` | `tidewatch.db` | SQLite 数据库文件，不存在就新建 |
+| `-pprof` | 关 | 在 `127.0.0.1:6060` 打开 pprof，只在本机压测时用 |
 
 server 的环境变量：
 
@@ -101,6 +102,32 @@ kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 
 加上 SQLite 以后测得：macOS arm64 上 server 二进制 20 MB、agent 10 MB；Linux arm64 上 server 二进制 19.7 MB、agent 9.6 MB，线上运行时 server 约占 15.6 MB 内存（RSS），agent 约 10.5 MB。server 比加 SQLite 之前大了约 6.5 MB，主要是 SQLite 驱动。
 
+## 压测
+
+`cmd/loadgen` 模拟很多台 agent 同时上报，统计吞吐、P50、P99 和失败数。`cmd/loadgen/bench.sh` 每次用新的空库起 server，压一轮，再核对库里的行数。
+
+```bash
+go build -o bin/ ./cmd/...
+cmd/loadgen/bench.sh ./bin/server 3 -n 1000 -every 5s -d 20s   # 1000 台，每 5 秒报一次
+cmd/loadgen/bench.sh ./bin/server 3 -n 50 -every 0s -d 10s     # 50 个并发，发完一条马上发下一条
+```
+
+2026-12-19 的结果，三次取中位数，四个版本只差 `openDB` 里的数据库配置：
+
+| | 改之前 | 只开 WAL | 只设单连接 | 两个都开（现在用的） |
+| --- | --- | --- | --- | --- |
+| 1000 台每 5 秒，P99 | 22.12 ms | 3.83 ms | 4.67 ms | 1.64 ms |
+| 不停发，吞吐 | 1440 条/秒 | 15066 条/秒 | 3012 条/秒 | 20009 条/秒 |
+| 不停发，P50 | 0.34 ms | 0.09 ms | 9.63 ms | 1.75 ms |
+| 不停发，P99 | 932.59 ms | 78.23 ms | 105.16 ms | 11.19 ms |
+| 不停发，失败（每次约 1.5 万条） | 5 | 0 | 0 | 0 |
+
+- 测试条件：Apple M5（10 核）、macOS、Go 1.27.5，模拟器和 server 在同一台电脑上，会互相抢 CPU。macOS 的 `fsync` 不等硬盘真正写完，所以绝对数字不能直接套到 Linux 服务器上，这里比的是改之前和改之后。
+- 瓶颈：压测时抓 goroutine 快照，50 个并发请求全部停在 SQLite 的 busy 等待里睡觉。数据库同一时刻只能有一个连接写，而 `*sql.DB` 默认不限连接数，没抢到锁的各睡各的，不排队，运气差的等满 5 秒后失败。
+- WAL 让每次提交只需往日志末尾追加，不用反复新建、删除临时文件；单连接让请求在 Go 这边排队，不再抢锁。
+- 不停发时 P50 变大，是因为改之前少数请求一直抢到锁，把 P50 拉低了，现在大家平均地排队。
+- 单连接的代价：查询和写入排同一条队。1000 台正常上报、同时反复查一台机器 7 天的历史（约 12 万行，一次约 0.09 秒）时，上报的 P99 是 109 ms，只开 WAL 时是 2.3 ms。
+
 ## 部署
 
 现在跑在一台 Ubuntu 24.04 arm64 的 VPS 上，server 和 agent 在同一台机器，用 systemd 管理，外面通过 Cloudflare Tunnel 访问：
@@ -111,7 +138,7 @@ kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 
 - 交叉编译：`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/linux/ ./cmd/...`，静态链接，不挑 glibc 版本。SQLite 驱动用的是纯 Go 的 modernc.org/sqlite，所以能关掉 cgo 交叉编译。
 - 程序放在 `/opt/tidewatch/`，systemd unit 见 [`deploy/`](deploy/)：`Restart=on-failure` 异常退出 5 秒后重启；`DynamicUser=yes` 用临时分配的无权限用户运行，不用 root。
-- 数据库：unit 里加了 `StateDirectory=tidewatch`，systemd 会建好 `/var/lib/tidewatch` 并交给这次临时分配的用户，server 用 `-db /var/lib/tidewatch/tidewatch.db`。`DynamicUser` 下别的目录都是只读的，不这样配，server 会打不开数据库、反复重启。
+- 数据库：unit 里加了 `StateDirectory=tidewatch`，systemd 会建好 `/var/lib/tidewatch` 并交给这次临时分配的用户，server 用 `-db /var/lib/tidewatch/tidewatch.db`。`DynamicUser` 下别的目录都是只读的，不这样配，server 会打不开数据库、反复重启。WAL 模式下旁边还有 `-wal` 和 `-shm` 两个文件，server 运行时不要只拷 `.db` 一个文件当备份。
 - token 放在 `/etc/tidewatch/*.env`（权限 600，只有 root 能读），unit 用 `EnvironmentFile` 读进来，不写进 unit 文件和命令行（unit 文件谁都能读，命令行 `ps aux` 谁都能看到）。
 - server 只监听 `127.0.0.1`，端口不对外开放，外面只能经过 Tunnel 访问，防火墙不用改。
 - 更新：`deploy/deploy.sh <ssh 主机>` 编译、上传，把旧程序留一份 `.bak` 再替换和重启；出问题把 `.bak` 拷回去重启就是回滚。
@@ -159,11 +186,12 @@ kill %3   # 停掉 web-2，30 秒后状态页上它变成离线
 - **token 不进日志**：调 Telegram 出错时，Go 返回的错误文字里带着完整 URL，也就带着 bot token。发送函数用 `errors.As` 取出里面真正的原因再返回，日志里只有「超时」这类原因。
 - **优雅退出**：agent 和 server 都用 `signal.NotifyContext` 接 Ctrl+C 和 `SIGTERM`。agent 做完当前一轮上报再退出；server 调 `http.Server.Shutdown`，不再接新连接、等正在处理的请求做完，`main` 等 `Shutdown` 返回后才结束。
 - **宽限期**：Komari 是事件驱动的，连接断开后开一个 goroutine 睡一段时间，醒来再用连接编号判断期间有没有重连过。tidewatch 是轮询的，每轮都按最新的上报时间重新算，agent 回来以后上报时间自然更新，所以宽限期只是告警的门槛比页面离线的门槛再长 3 分钟，不需要额外的 goroutine 和连接编号。
-- **SQLite 历史**：用纯 Go 的 modernc.org/sqlite（`database/sql` 接口），不依赖 cgo。表 `reports` 每条上报一行，三网延迟存成 JSON 字符串；建了 `(host, ts)` 索引，「某台机器 + 一段时间」的查询直接走索引。SQL 一律用 `?` 占位传参，不拼字符串。连接串设了 `busy_timeout(5000)`，库被锁住时最多等 5 秒。
+- **SQLite 历史**：用纯 Go 的 modernc.org/sqlite（`database/sql` 接口），不依赖 cgo。表 `reports` 每条上报一行，三网延迟存成 JSON 字符串；建了 `(host, ts)` 索引，「某台机器 + 一段时间」的查询直接走索引。SQL 一律用 `?` 占位传参，不拼字符串。连接串设了 `busy_timeout(5000)`，库被锁住时最多等 5 秒；开了 WAL，连接数限成 1（原因见[压测](#压测)）。
 - **写库放在解锁之后**：收到上报先在锁里更新内存，解锁以后再写库，写库慢不会卡住状态页；写库失败回 500，agent 那边记一条「上报失败」。
-- **查询结果一定要关**：`rows` 用 `defer rows.Close()` 关掉。读到一半不关的话，它会一直占着 SQLite 的读锁，之后的写入要等满 5 秒，然后报 `database is locked`。
+- **查询结果一定要关**：`rows` 用 `defer rows.Close()` 关掉。读到一半不关的话，它会一直占着唯一的数据库连接，之后的查询和写入都会卡住。
 - **抽样**：一个时间段超过 300 行时，每隔 `行数/300+1` 行取一行，7 天约 12 万行也只返回 300 个点。代价是很短的尖峰可能正好被跳过。
 - **清理旧数据**：后台 goroutine 每小时执行一次 `DELETE FROM reports WHERE ts < ?`（7 天前），写法和告警检查一样是 `Ticker` + `select` + `context`。只按 `ts` 删用不上 `(host, ts)` 索引，是全表扫描，几十万行的规模可以接受；删掉的空间会被之后的写入复用，文件不会一直变大。
+- **pprof 不对外**：对外的 server 用自己建的 `http.ServeMux`，pprof 只注册在默认的 `http.DefaultServeMux` 上，加了 `-pprof` 才另外监听 `127.0.0.1:6060`，经 Cloudflare Tunnel 访问不到。
 - **趋势图页面**：手写 SVG，没用图表库；用 `//go:embed` 把 `history.html` 编进二进制，部署时还是只传一个文件。
 - **测试**：`httptest` 直接调 handler，表驱动覆盖没带 token、token 错、JSON 坏掉、正常上报，以及 `/api/status` 的状态码、`Content-Type` 和返回的机器；告警判断按时间顺序走 7 步，专门测「宽限期内回来不发」「离线不重复发」和「恢复后不重复发」，时长用常量相加来写，改宽限期时测试不用跟着改；曾抓到恢复后忘了改回状态、每 10 秒重复发「恢复在线」的 bug。历史部分每个测试在 `t.TempDir()` 里开一个新的临时库，测了写库、重启恢复、`/api/history` 的 5 种参数情况，以及清理的边界（正好 7 天前的那条不删）。
 - **CI**：GitHub Actions 每次推送和 PR 都跑 `go vet` 和 `go test -race`。
@@ -179,7 +207,9 @@ cmd/server/store.go         server：打开数据库、写上报、启动时恢�
 cmd/server/history.go       server：/api/history
 cmd/server/historypage.go   server：/history 趋势图页面（嵌入 history.html）
 cmd/server/history.html     趋势图页面的 HTML、CSS 和 JS
+cmd/server/pprof.go         server：只在本机监听的 pprof
 cmd/server/*_test.go        server 的测试
+cmd/loadgen/                压测工具和压测脚本
 internal/model/report.go    agent 和 server 共用的上报结构 Report
 deploy/                     systemd unit 和更新用的部署脚本
 .github/workflows/          CI
@@ -188,6 +218,6 @@ deploy/                     systemd unit 和更新用的部署脚本
 ## 计划中
 
 - 告警状态持久化：「已经发过离线告警」只记在内存里，server 重启后，仍然离线的机器会再发一次离线告警。
-- 攒批写入：现在每条上报单独写一次库，机器多了以后改成攒一批一起写。
+- 攒批写入：现在每条上报单独提交一次，改成攒一批放进一个事务，再用同样的条件压一次。
 - 1 分钟汇总：长时间范围改用每分钟一行的汇总数据，同时存平均值和最大值，不再漏掉短的尖峰。
 - Linux 版 agent 改成自己解析 `/proc`。
