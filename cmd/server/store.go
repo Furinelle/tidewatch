@@ -16,10 +16,11 @@ var db *sql.DB
 
 // openDB 打开 path 处的 SQLite 数据库，reports 表和索引不存在就建好。
 func openDB(path string) (*sql.DB, error) {
-	d, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	d, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
+	d.SetMaxOpenConns(1)
 	_, err = d.Exec(`CREATE TABLE IF NOT EXISTS reports (
 	host TEXT NOT NULL,
 	ts INTEGER NOT NULL,
