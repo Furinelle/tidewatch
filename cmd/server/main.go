@@ -60,6 +60,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 func main() {
 	addr := flag.String("addr", ":8080", "监听地址")
 	dbPath := flag.String("db", "tidewatch.db", "SQLite 数据库文件")
+	pprofOn := flag.Bool("pprof", false, "在 127.0.0.1:6060 打开 pprof，只在本机压测时用")
 	flag.Parse()
 	token = os.Getenv("MONITOR_TOKEN")
 	if token == "" {
@@ -92,6 +93,9 @@ func main() {
 				log.Println(err)
 			}
 		}
+	}
+	if *pprofOn {
+		go servePprof()
 	}
 	go alertLoop(ctx, 10*time.Second, notify)
 	go cleanupLoop(ctx, time.Hour, keepFor)
